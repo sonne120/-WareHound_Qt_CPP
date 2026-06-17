@@ -13,6 +13,12 @@
 #include <QDockWidget>
 #include <QMouseEvent>
 #include <QDialog>
+#include <QtCharts/QChart>
+#include <QtCharts/QBarSet>
+#include <QtCharts/QPieSlice>
+#include <QScrollArea>
+#include <QPainter>
+#include <algorithm>
 
 MainWindow::MainWindow(
     std::shared_ptr<EventBus> eventBus,
@@ -60,7 +66,8 @@ void MainWindow::setupUI() {
     createSideMenu();
     createToolBar();
     createCentralWidget();
-    
+    createStatisticsPanel();
+
     // Status bar
     statusBar()->showMessage("Ready");
 }
@@ -200,7 +207,7 @@ void MainWindow::createToolBar() {
     QPushButton* menuBtn = new QPushButton("☰");
     menuBtn->setToolTip("Toggle Menu");
     menuBtn->setFlat(true);
-    // Increase font size as requested
+
     menuBtn->setStyleSheet("font-size: 24px; font-weight: bold; border: none; padding: 5px;");
     menuBtn->setCursor(Qt::PointingHandCursor);
     toolBar->addWidget(menuBtn);
@@ -220,7 +227,6 @@ void MainWindow::createToolBar() {
 
     toolBar->addSeparator();
 
-    // Device selection
     toolBar->addWidget(new QLabel("Device: "));
     m_deviceCombo = new QComboBox();
     m_deviceCombo->setMinimumWidth(250);
@@ -249,7 +255,6 @@ void MainWindow::createCentralWidget() {
     
     m_mainLayout = new QVBoxLayout(m_centralWidget);
     
-    // Filter Bar (Delegate Pattern)
     QHBoxLayout* filterLayout = new QHBoxLayout();
     
     QLabel* filterLabel = new QLabel("Filter:");
@@ -397,11 +402,9 @@ void MainWindow::applyCurrentFilter() {
         }
     }
     
-    // Update displayed packets
     m_displayedPackets = filtered;
     m_model->setPackets(filtered);
     
-    // Update statistics
     m_packetsLabel->setText(QString("Packets: %1").arg(allPackets.size()));
     m_displayedLabel->setText(QString("Displayed: %1").arg(filtered.size()));
 }
@@ -427,7 +430,6 @@ QString MainWindow::formatHexDump(const QByteArray& data) {
     const int bytesPerLine = 16;
 
     for (int i = 0; i < data.size(); i += bytesPerLine) {
-        // Offset (8 hex digits for safety)
         result += QString("%1  ").arg(i, 8, 16, QChar('0')).toUpper();
 
         // Hex values
@@ -527,6 +529,8 @@ void MainWindow::onClearPacketsClicked() {
     m_model->clear();
     m_displayedPackets.clear();
     m_repository->clear();
+    resetStatistics();
+    updateStatisticsPanel();
     statusBar()->showMessage("Packets cleared");
 }
 
@@ -566,10 +570,9 @@ void MainWindow::onExportCSVClicked() {
     }
 
     QTextStream out(&file);
-    // Write Header
+
     out << "No.,Time,Source,Destination,Protocol,Length,Info\n";
 
-    // Write Data from the current view model
     int rows = m_model->rowCount();
     for (int i = 0; i < rows; ++i) {
         auto packet = m_model->getPacket(i);
@@ -628,16 +631,20 @@ void MainWindow::onExportTextClicked() {
 }
 void MainWindow::onPacketCaptured(PacketDataPtr packet) {
     m_model->addPacket(packet);
-    
+
     m_displayedPackets.push_back(packet);
-    
+
     m_repository->add(packet);
-    
+
+    accumulateStatistics(packet);
+
     m_eventBus->publish(Event(EventType::PacketCaptured, packet));
 }
 
 void MainWindow::onCaptureStarted() {
     enableCaptureControls(true);
+    resetStatistics();
+    m_captureStartTime = QDateTime::currentDateTime();
     m_statsTimer->start();
     statusBar()->showMessage("Capturing packets...");
     m_eventBus->publish(Event(EventType::CaptureStarted));
@@ -652,6 +659,8 @@ void MainWindow::onCaptureStopped() {
 
 void MainWindow::onErrorOccurred(const QString& error) {
     m_eventBus->publish(Event(EventType::CaptureError, error.toStdString()));
+    showMessage(error.toStdString());
+    showError(error.toStdString());
 }
 
 void MainWindow::updateStatisticsTimer() {
@@ -661,6 +670,264 @@ void MainWindow::updateStatisticsTimer() {
     
     m_packetsLabel->setText(QString("Total: %1").arg(totalPackets));
     m_displayedLabel->setText(QString("Displayed: %1").arg(displayedPackets));
+
+    // Sample packets-this-second for the live line chart (timer fires every 1s)
+    double delta = static_cast<double>(m_statTotalPackets - m_lastSampleTotal);
+    m_lastSampleTotal = m_statTotalPackets;
+    m_ppsHistory.append(delta);
+    while (m_ppsHistory.size() > kPpsWindow)
+        m_ppsHistory.removeFirst();
+
+    updateStatisticsPanel();
+}
+
+
+void MainWindow::createStatisticsPanel() {
+    m_statsDock = new QDockWidget("Statistics", this);
+    m_statsDock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
+
+    QWidget* panel = new QWidget();
+    QVBoxLayout* layout = new QVBoxLayout(panel);
+
+    // Capture summary
+    QGroupBox* summaryBox = new QGroupBox("Capture Summary");
+    QVBoxLayout* summaryLayout = new QVBoxLayout(summaryBox);
+    m_summaryLabel = new QLabel("No capture running.");
+    m_summaryLabel->setTextFormat(Qt::RichText);
+    m_summaryLabel->setWordWrap(true);
+    summaryLayout->addWidget(m_summaryLabel);
+    layout->addWidget(summaryBox);
+
+    // ---- Packets/sec ----
+    QChart* ppsChart = new QChart();
+    ppsChart->legend()->hide();
+    ppsChart->setMargins(QMargins(2, 2, 2, 2));
+    m_ppsSeries = new QLineSeries();
+    m_ppsSeries->setColor(QColor("#007AFF"));
+    ppsChart->addSeries(m_ppsSeries);
+    m_ppsAxisX = new QValueAxis();
+    m_ppsAxisX->setRange(-kPpsWindow, 0);
+    m_ppsAxisX->setLabelFormat("%d");
+    m_ppsAxisX->setTitleText("seconds");
+    m_ppsAxisY = new QValueAxis();
+    m_ppsAxisY->setRange(0, 10);
+    m_ppsAxisY->setLabelFormat("%d");
+    ppsChart->addAxis(m_ppsAxisX, Qt::AlignBottom);
+    ppsChart->addAxis(m_ppsAxisY, Qt::AlignLeft);
+    m_ppsSeries->attachAxis(m_ppsAxisX);
+    m_ppsSeries->attachAxis(m_ppsAxisY);
+    QChartView* ppsView = new QChartView(ppsChart);
+    ppsView->setRenderHint(QPainter::Antialiasing);
+    ppsView->setMinimumHeight(160);
+    QGroupBox* ppsBox = new QGroupBox("Packets / sec (last 60s)");
+    QVBoxLayout* ppsLayout = new QVBoxLayout(ppsBox);
+    ppsLayout->addWidget(ppsView);
+    layout->addWidget(ppsBox);
+
+    // ---- Protocol donut ----
+    QChart* protoChart = new QChart();
+    protoChart->setMargins(QMargins(2, 2, 2, 2));
+    protoChart->legend()->setAlignment(Qt::AlignRight);
+    m_protoPie = new QPieSeries();
+    m_protoPie->setHoleSize(0.40);   // donut
+    protoChart->addSeries(m_protoPie);
+    QChartView* protoView = new QChartView(protoChart);
+    protoView->setRenderHint(QPainter::Antialiasing);
+    protoView->setMinimumHeight(180);
+    QGroupBox* protoBox = new QGroupBox("Protocols");
+    QVBoxLayout* protoLayout = new QVBoxLayout(protoBox);
+    protoLayout->addWidget(protoView);
+    layout->addWidget(protoBox);
+
+    // ---- Top talkers (source IPs) horizontal bar chart ----
+    QChart* talkerChart = new QChart();
+    talkerChart->legend()->hide();
+    talkerChart->setMargins(QMargins(2, 2, 2, 2));
+    m_talkerBars = new QHorizontalBarSeries();
+    talkerChart->addSeries(m_talkerBars);
+    m_talkerAxisY = new QBarCategoryAxis();
+    m_talkerAxisX = new QValueAxis();
+    m_talkerAxisX->setLabelFormat("%d");
+    talkerChart->addAxis(m_talkerAxisX, Qt::AlignBottom);
+    talkerChart->addAxis(m_talkerAxisY, Qt::AlignLeft);
+    m_talkerBars->attachAxis(m_talkerAxisX);
+    m_talkerBars->attachAxis(m_talkerAxisY);
+    QChartView* talkerView = new QChartView(talkerChart);
+    talkerView->setRenderHint(QPainter::Antialiasing);
+    talkerView->setMinimumHeight(180);
+    QGroupBox* talkerBox = new QGroupBox("Top Talkers (Source IP, packets)");
+    QVBoxLayout* talkerLayout = new QVBoxLayout(talkerBox);
+    talkerLayout->addWidget(talkerView);
+    layout->addWidget(talkerBox);
+
+    // ---- Top ports (kept as a compact table for detail) ----
+    QGroupBox* portBox = new QGroupBox("Top Ports");
+    QVBoxLayout* portLayout = new QVBoxLayout(portBox);
+    m_portTable = new QTableWidget(0, 3);
+    m_portTable->setHorizontalHeaderLabels({"Port", "Packets", "Bytes"});
+    m_portTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_portTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_portTable->verticalHeader()->setVisible(false);
+    m_portTable->horizontalHeader()->setStretchLastSection(true);
+    m_portTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_portTable->setMaximumHeight(180);
+    portLayout->addWidget(m_portTable);
+    layout->addWidget(portBox);
+
+    layout->addStretch();
+
+    QScrollArea* scroll = new QScrollArea();
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(panel);
+
+    m_statsDock->setWidget(scroll);
+    addDockWidget(Qt::RightDockWidgetArea, m_statsDock);
+
+    updateStatisticsPanel();
+}
+
+void MainWindow::accumulateStatistics(const PacketDataPtr& packet) {
+    if (!packet) return;
+
+    ++m_statTotalPackets;
+    m_statTotalBytes += packet->length;
+
+    QString proto = packet->protocol.isEmpty() ? QStringLiteral("Other")
+                                                : packet->protocol;
+    auto& ps = m_protoStats[proto];
+    ps.first  += 1;
+    ps.second += packet->length;
+
+    if (!packet->sourceIP.isEmpty()) {
+        auto& ts = m_talkerStats[packet->sourceIP];
+        ts.first  += 1;
+        ts.second += packet->length;
+    }
+
+    // Count both endpoints' ports when present (TCP/UDP)
+    for (quint16 port : {packet->sourcePort, packet->destPort}) {
+        if (port != 0) {
+            auto& pp = m_portStats[port];
+            pp.first  += 1;
+            pp.second += packet->length;
+        }
+    }
+}
+
+void MainWindow::resetStatistics() {
+    m_statTotalPackets = 0;
+    m_statTotalBytes = 0;
+    m_captureStartTime = QDateTime();
+    m_protoStats.clear();
+    m_talkerStats.clear();
+    m_portStats.clear();
+    m_ppsHistory.clear();
+    m_lastSampleTotal = 0;
+}
+
+void MainWindow::updateStatisticsPanel() {
+    if (!m_summaryLabel) return;
+
+    //Capture summary
+    double seconds = 0.0;
+    if (m_captureStartTime.isValid()) {
+        seconds = m_captureStartTime.msecsTo(QDateTime::currentDateTime()) / 1000.0;
+    }
+    double pps  = seconds > 0.0 ? m_statTotalPackets / seconds : 0.0;
+    double mbps = seconds > 0.0 ? (m_statTotalBytes * 8.0) / (seconds * 1e6) : 0.0;
+
+    m_summaryLabel->setText(
+        QString("<b>Total packets:</b> %1<br>"
+                "<b>Total data:</b> %2<br>"
+                "<b>Duration:</b> %3 s<br>"
+                "<b>Throughput:</b> %4 pkt/s &nbsp; %5 Mbps<br>"
+                "<b>Unique talkers:</b> %6 &nbsp; <b>Protocols:</b> %7")
+            .arg(m_statTotalPackets)
+            .arg(formatBytes(m_statTotalBytes))
+            .arg(seconds, 0, 'f', 1)
+            .arg(pps, 0, 'f', 1)
+            .arg(mbps, 0, 'f', 3)
+            .arg(m_talkerStats.size())
+            .arg(m_protoStats.size()));
+
+    struct Row { QString key; quint64 packets; quint64 bytes; };
+    auto byPackets = [](const Row& a, const Row& b) { return a.packets > b.packets; };
+
+    //Packets/sec line chart
+    if (m_ppsSeries) {
+        QList<QPointF> pts;
+        const int n = m_ppsHistory.size();
+        double maxY = 1.0;
+        for (int i = 0; i < n; ++i) {
+            double x = i - (n - 1);   // newest sample at x = 0
+            pts.append(QPointF(x, m_ppsHistory[i]));
+            maxY = std::max(maxY, m_ppsHistory[i]);
+        }
+        m_ppsSeries->replace(pts);
+        m_ppsAxisY->setRange(0, maxY * 1.2);
+    }
+
+    //Protocol
+    if (m_protoPie) {
+        m_protoPie->clear();
+        QList<Row> protoRows;
+        for (auto it = m_protoStats.constBegin(); it != m_protoStats.constEnd(); ++it)
+            protoRows.append({it.key(), it.value().first, it.value().second});
+        std::sort(protoRows.begin(), protoRows.end(), byPackets);
+        for (const Row& r : protoRows) {
+            double pct = m_statTotalPackets > 0
+                             ? (r.packets * 100.0) / m_statTotalPackets : 0.0;
+            QPieSlice* slice = m_protoPie->append(
+                QString("%1 %2%").arg(r.key).arg(pct, 0, 'f', 1), r.packets);
+            slice->setLabelVisible(false);
+        }
+    }
+
+    //Top talkers horizontal bar
+    if (m_talkerBars) {
+        QList<Row> talkerRows;
+        for (auto it = m_talkerStats.constBegin(); it != m_talkerStats.constEnd(); ++it)
+            talkerRows.append({it.key(), it.value().first, it.value().second});
+        std::sort(talkerRows.begin(), talkerRows.end(), byPackets);
+        if (talkerRows.size() > 8) talkerRows = talkerRows.mid(0, 8);
+
+        m_talkerBars->clear();
+        QBarSet* set = new QBarSet("packets");
+        set->setColor(QColor("#007AFF"));
+        QStringList categories;
+        double maxX = 1.0;
+        // QBarCategoryAxis lists bottom-to-top, so reverse for descending top-down.
+        for (auto it = talkerRows.rbegin(); it != talkerRows.rend(); ++it) {
+            *set << static_cast<double>(it->packets);
+            categories << it->key;
+            maxX = std::max(maxX, static_cast<double>(it->packets));
+        }
+        m_talkerBars->append(set);
+        m_talkerAxisY->clear();
+        m_talkerAxisY->append(categories);
+        m_talkerAxisX->setRange(0, maxX * 1.1);
+    }
+
+    //Top ports table
+    if (m_portTable) {
+        QList<Row> portRows;
+        for (auto it = m_portStats.constBegin(); it != m_portStats.constEnd(); ++it)
+            portRows.append({QString::number(it.key()), it.value().first, it.value().second});
+        std::sort(portRows.begin(), portRows.end(), byPackets);
+        if (portRows.size() > 10) portRows = portRows.mid(0, 10);
+
+        m_portTable->setRowCount(portRows.size());
+        for (int i = 0; i < portRows.size(); ++i) {
+            const Row& r = portRows[i];
+            m_portTable->setItem(i, 0, new QTableWidgetItem(r.key));
+            QTableWidgetItem* pktItem = new QTableWidgetItem(QString::number(r.packets));
+            pktItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            m_portTable->setItem(i, 1, pktItem);
+            QTableWidgetItem* byteItem = new QTableWidgetItem(formatBytes(r.bytes));
+            byteItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            m_portTable->setItem(i, 2, byteItem);
+        }
+    }
 }
 
 void MainWindow::updatePacketDetailsUI(PacketDataPtr packet) {

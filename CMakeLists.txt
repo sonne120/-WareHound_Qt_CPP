@@ -29,6 +29,7 @@ else()
     set(Qt_LIBS Qt5::Core Qt5::Widgets)
 endif()
 
-# Add subdirectories (like AlgorithmApp)
-add_subdirectory(lib/sniffer_packages)
+# Add subdirectories
+# lib/ pulls in the libsniffer core (target WareHound.Sniffer) via FetchContent
+add_subdirectory(lib)
 add_subdirectory(app)

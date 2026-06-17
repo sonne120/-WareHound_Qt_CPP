@@ -28,14 +28,6 @@
 #include "ipc.h"
 #include "packages.h"
 
-/**
- * PacketRunner - Integrated pipe-based packet capture
- * 
- * This follows the same pattern as AlgorithmApp's CollatzRunner:
- * - Uses native POSIX pipes for inter-thread communication
- * - Runs packet capture in a worker thread
- * - Uses callbacks to deliver packets to the UI thread
- */
 class PacketRunner {
 public:
     PacketRunner();

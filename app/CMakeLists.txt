@@ -5,21 +5,18 @@ project(WireHound VERSION 1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Qt6 setup
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-# Find Qt6 (or fallback to Qt5)
-find_package(Qt6 COMPONENTS Core Widgets QUIET)
+find_package(Qt6 COMPONENTS Core Widgets Charts QUIET)
 if(NOT Qt6_FOUND)
-    find_package(Qt5 COMPONENTS Core Widgets REQUIRED)
+    find_package(Qt5 COMPONENTS Core Widgets Charts REQUIRED)
     set(QT_VERSION_MAJOR 5)
 else()
     set(QT_VERSION_MAJOR 6)
 endif()
 
-# Pattern directories 
 set(MVP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/mvp)
 set(REPOSITORY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/repository)
 set(DELEGATE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/delegate)
@@ -27,12 +24,10 @@ set(EVENTBUS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/eventbus)
 set(PIPE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/pipe)
 set(MODEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/model)
 
-# Source files
 set(SOURCES
     main.cpp
     mainwindow.cpp
     ${MODEL_DIR}/packetmodel.cpp
-    ${PIPE_DIR}/packet_runner.cpp
     ${PIPE_DIR}/pipe_sniffer_integrated.cpp
     ${DELEGATE_DIR}/filter_delegate.cpp
 )
@@ -41,15 +36,12 @@ set(HEADERS
     mainwindow.h
 )
 
-# Model headers 
 set(MODEL_HEADERS
     ${MODEL_DIR}/packetdata.h
     ${MODEL_DIR}/packetmodel.h
 )
 
-# POSIX pipe communication
 set(PIPE_HEADERS
-    ${PIPE_DIR}/packet_runner.h
     ${PIPE_DIR}/pipe_sniffer_integrated.h
 )
 
@@ -87,14 +79,10 @@ add_executable(${PROJECT_NAME}
 
 # Link libraries
 if(QT_VERSION_MAJOR EQUAL 6)
-    target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
+    target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Charts)
 else()
-    target_link_libraries(${PROJECT_NAME} PRIVATE Qt5::Core Qt5::Widgets)
+    target_link_libraries(${PROJECT_NAME} PRIVATE Qt5::Core Qt5::Widgets Qt5::Charts)
 endif()
-
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    snifferlib      # Static library from lib/sniffer_packages (includes pcap)
-)
 
 # Windows-specific libraries
 if(WIN32)
@@ -110,10 +98,13 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${REPOSITORY_DIR}
     ${DELEGATE_DIR}
     ${EVENTBUS_DIR}
-    ${CMAKE_SOURCE_DIR}/lib/sniffer_packages   # sniffer library headers
 )
 
 # Installation
 install(TARGETS ${PROJECT_NAME}
     RUNTIME DESTINATION bin
+)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    WareHound.Sniffer
 )
