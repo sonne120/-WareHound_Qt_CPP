@@ -21,46 +21,19 @@ The system follows a Producer-Consumer pattern. The `sniff::Pipeline` (producer)
 ### Component Diagram
 
 ```mermaid
-graph TB
-    subgraph UI [Qt 6 Widgets — UI thread]
-        style UI fill:#e1f5fe,stroke:#01579b
-        MW[MainWindow]
-        PM[PacketModel] --> TV[QTableView]
-        DASH["Statistics Dashboard<br/>(Qt Charts: line / donut / bars)"]
-        MW --> PM
-        MW --> DASH
-    end
+flowchart LR
+    NIC([NIC]) -->|libpcap| PIPE["sniff::Pipeline<br/>capture · map · reduce"]
+    PIPE -.->|raw_packet_callback| PSI["PipeSnifferIntegrated<br/>parse + buffer"]
+    PSI ==>|packetCaptured<br/>queued, ~100ms| MW[MainWindow]
+    MW --> TV[QTableView]
+    MW --> DASH["Statistics<br/>Qt Charts"]
 
-    subgraph CTRL [Integration / Controller]
-        style CTRL fill:#fff3e0,stroke:#e65100
-        PSI[PipeSnifferIntegrated]
-        BUF["m_pendingPackets<br/>(QMutex-guarded buffer)"]
-        FT["QTimer onFlushTimer()<br/>(~100 ms)"]
-        PSI --> BUF
-        FT --> BUF
-    end
-
-    subgraph LIB ["WareHound.Sniffer (libsniffer, FetchContent)"]
-        style LIB fill:#e8f5e9,stroke:#1b5e20
-        PIPE["sniff::Pipeline"]
-        CAP["PcapSource<br/>(capture thread)"]
-        MAP[Mapper pool]
-        SHUF[Shuffler]
-        RED[Reducers]
-        PIPE --> CAP --> MAP --> SHUF --> RED
-    end
-
-    subgraph SYS [System]
-        style SYS fill:#f3e5f5,stroke:#4a148c
-        NIC[Network Interface]
-    end
-
-    MW -->|startCapture / stopCapture| PSI
-    PSI -->|builds + start| PIPE
-    CAP -->|libpcap / Npcap| NIC
-    RED -.->|raw_packet_callback| ORP["onRawPacket()<br/>parseFrame() -> PacketData"]
-    ORP -.-> BUF
-    FT ==>|emit packetCaptured / packetsBatchReady<br/>queued to UI thread| MW
+    classDef sys fill:#f3e5f5,stroke:#4a148c
+    classDef lib fill:#e8f5e9,stroke:#1b5e20
+    classDef ui fill:#e1f5fe,stroke:#01579b
+    class NIC sys
+    class PIPE lib
+    class PSI,MW,TV,DASH ui
 ```
 
 ### Flow Description
