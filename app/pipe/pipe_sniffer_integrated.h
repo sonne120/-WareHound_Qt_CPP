@@ -4,32 +4,34 @@
 #include <QObject>
 #include <QTimer>
 #include <QMutex>
-#include <QQueue>
+#include <QStringList>
+#include <QVector>
 #include <memory>
-#include <chrono>
-#include "packet_runner.h"
+#include <atomic>
+#include <cstdint>
+
 #include "packetdata.h"
+
+namespace sniff { class Pipeline; }
 
 class PipeSnifferIntegrated : public QObject {
     Q_OBJECT
-    
+
 public:
     explicit PipeSnifferIntegrated(QObject* parent = nullptr);
-    ~PipeSnifferIntegrated();
+    ~PipeSnifferIntegrated() override;
 
     bool startCapture(int deviceNumber);
     void stopCapture();
-    
+
     bool isCapturing() const;
     quint64 getPacketCount() const;
-    
-    // Get available devices
+
     QStringList getDeviceList() const;
-    
-    // UI update interval in ms
+
     void setUpdateInterval(int ms);
     int updateInterval() const;
-    
+
 signals:
     void packetCaptured(PacketDataPtr packet);
     void packetsBatchReady(QVector<PacketDataPtr> packets);
@@ -37,29 +39,24 @@ signals:
     void captureStopped();
     void errorOccurred(const QString& error);
     void logMessage(const QString& message);
-    
-    // Internal signals for thread-safe delivery
-    void packetReceived(const QString& jsonPacket);
-    void logReceived(const QString& message);
-    void errorReceived(const QString& error);
-    
+
 private slots:
-    void onPacketReceived(const QString& jsonPacket);
-    void onLogReceived(const QString& message);
-    void onErrorReceived(const QString& error);
     void onFlushTimer();
-    
+
 private:
-    PacketDataPtr parseJSONPacket(const QString& jsonData);
-    
-    std::unique_ptr<PacketRunner> m_runner;
-    quint64 m_packetNumber;
-    
-    // Batching for UI
-    QTimer* m_flushTimer;
-    QMutex m_pendingMutex;
+    void onRawPacket(const uint8_t* data, uint32_t len);
+
+    static PacketDataPtr parseFrame(const uint8_t* data, uint32_t len,
+                                    quint64 packetNumber);
+
+    std::unique_ptr<sniff::Pipeline> m_pipeline;
+    std::atomic<bool>     m_running{false};
+    std::atomic<quint64>  m_packetCount{0};
+
+    QTimer*               m_flushTimer{nullptr};
+    QMutex                m_pendingMutex;
     QVector<PacketDataPtr> m_pendingPackets;
-    int m_updateIntervalMs;
+    int                   m_updateIntervalMs{100};
 };
 
-#endif // PIPE_SNIFFER_INTEGRATED_H
+#endif
