@@ -23,27 +23,35 @@ The system follows a Producer-Consumer pattern. The `sniff::Pipeline` (producer)
 ```mermaid
 flowchart LR
     subgraph UI [Qt 6 UI thread]
-        MW[MainWindow] --> TV[QTableView]
-        MW --> DASH["Statistics<br/>Qt Charts"]
+        MW[MainWindow]
+        PM[PacketModel] --> TV[QTableView]
+        DASH["Qt Charts"]
+        MW --> PM
+        MW --> DASH
     end
     subgraph CTRL [Controller]
-        PSI["PipeSnifferIntegrated<br/>parse + buffer + flush"]
+        PSI[PipeSnifferIntegrated]
+        BUF["buffer<br/>(QMutex)"]
+        FT["flush QTimer<br/>~100ms"]
+        PSI --> BUF
+        FT --> BUF
     end
     subgraph LIB [WareHound.Sniffer]
-        PIPE["sniff::Pipeline<br/>capture · map · reduce"]
+        PIPE[sniff::Pipeline] --> CAP[PcapSource] --> MAP[Mapper] --> SHUF[Shuffler] --> RED[Reducers]
     end
-    SYS([NIC])
+    NIC([NIC])
 
-    MW -->|start / stop| PSI
-    PSI -->|build + start| PIPE
-    SYS -->|libpcap| PIPE
-    PIPE -.->|raw_packet_callback| PSI
-    PSI ==>|packetCaptured · queued ~100ms| MW
+    MW -->|start/stop| PSI
+    PSI -->|build+start| PIPE
+    CAP -->|libpcap| NIC
+    RED -.->|callback| ORP["onRawPacket<br/>parseFrame"]
+    ORP -.-> BUF
+    FT ==>|packetCaptured queued| MW
 
     style UI fill:#e1f5fe,stroke:#01579b
     style CTRL fill:#fff3e0,stroke:#e65100
     style LIB fill:#e8f5e9,stroke:#1b5e20
-    style SYS fill:#f3e5f5,stroke:#4a148c
+    style NIC fill:#f3e5f5,stroke:#4a148c
 ```
 
 ### Flow Description
